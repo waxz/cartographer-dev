@@ -43,7 +43,8 @@ moments make up the mean.
 ## What was wrong
 
 1. **The predicted heading was one scan late.** Without an IMU, `PoseExtrapolator::AdvanceImuTracker` turns by the angular velocity of
-   the *previous* interval and stores the new one afterwards. These robots turn by up to 86° between scans. `carto_offline` now passes
+   the *previous* interval and stores the new one afterwards. At 2-5 scans per second these robots turn by up to 15-26°
+   between scans, so the error is several degrees whenever the turn rate changes. `carto_offline` now passes
    the odometry's turn rate on as a gyro reading at the start of its interval (`CARTO_ODOM_GYRO=0`: off). aces: 153 -> 4.8 cm.
 2. **The scan matcher was tied to the prediction.** With the default weights it made about 1 % of the heading correction needed.
    `occupied_space_weight = 20`, and no odometry constraints in the pose graph (`freiburg.lua`).
@@ -51,6 +52,13 @@ moments make up the mean.
    filter is on again; `carto_offline` derives the poses of the other scans from the nodes.
 4. **Use after free at exit** (`CARTO_SKIP_FINAL=1`, used for tuning): the grids' value tables were freed while loop-closure threads
    still read them. This was the "NaN in the probability grids" and the `non_ascending_maxima_` abort. Found with AddressSanitizer.
+
+Two faults of the input remain, both visible as impossible turns between scans:
+
+- **mit-csail: the odometry freezes and then catches up in one step** (0° for four scans, then 85.5° in 0.21 s, while the scans turn by
+  about 15° each). As a gyro reading that step is wrong, and fix 1 passes it on.
+- **intel: scans out of order.** The log's stamps step back 631 times; slam-dev's `freiburg_reader.py` sorts the scans by stamp and so
+  interleaves them (swings of +-50°). In file order no turn exceeds 16°. The intel numbers above are on the sorted scans.
 
 Known limit: intel without odometry (`CARTO_ODOM=0`) still aborts. The pose runs away on the log's bursts of stamps, and the map grows to
 51200 x 51200 cells, which overflows `int` in Cartographer's `grid_2d.cc`. `CARTO_MIN_DT=0.05` avoids the abort, not the
