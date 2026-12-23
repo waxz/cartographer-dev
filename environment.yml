@@ -1,0 +1,10 @@
+# micromamba create -n carto -f environment.yml
+name: carto
+channels:
+  - conda-forge
+dependencies:
+  - cartographer=2.0.0
+  - cmake
+  - cxx-compiler
+  - ninja
+  - pkg-config
