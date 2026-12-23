@@ -28,17 +28,16 @@ Mean relation error (all relations used). "Before" is Cartographer's default con
 "now" is `freiburg.lua`; "with CSM" adds `CARTO_CSM=1` (online correlative scan matching). [H16] is Cartographer's own paper (Hess et
 al. 2016), tuned by its authors.
 
-| log | before | **now** | now, with CSM | [H16] |
+| log | before | now | **now, with CSM** | [H16] |
 |---|---|---|---|---|
-| intel | not finished | **2.2 cm**, 0.36° | 6.4 cm, 0.33° | 2.3 cm, 0.45° |
-| aces | 153 cm, 5.4° | **5.0 cm**, 0.72° | 17.2 cm, 0.48° | 3.7 cm, 0.37° |
-| fr079 | 442 cm, 18.8° | 5.8 cm, 0.84° | **4.4 cm**, 0.43° | 4.5 cm, 0.54° |
-| mit-killian | 4578 cm, 16.2° | 403 cm, 5.0° | **21.2 cm**, 0.42° | 4.0 cm, 0.35° |
-| mit-csail | 150 cm, 4.0° | 72.9 cm, 6.6° | 193 cm, 8.2° | 3.2 cm, 0.37° |
+| intel | not finished | **2.3 cm**, 0.32° | 5.7 cm, 0.35° | 2.3 cm, 0.45° |
+| aces | 153 cm, 5.4° | **3.8 cm**, 0.36° | 12.4 cm, 0.39° | 3.7 cm, 0.37° |
+| fr079 | 442 cm, 18.8° | 5.2 cm, 0.53° | **4.3 cm**, 0.43° | 4.5 cm, 0.54° |
+| mit-killian | 4578 cm, 16.2° | 131 cm, 0.42° | **18.4 cm**, 0.46° | 4.0 cm, 0.35° |
+| mit-csail | 150 cm, 4.0° | 214 cm, 6.2° | **4.5 cm**, 0.36° | 3.2 cm, 0.37° |
 
-The settings were chosen on these same logs, and no single one is best on all. mit-csail (its odometry freezes while the robot moves)
-and mit-killian are still well short of the published results; the median relation error is 2-5 cm on every log, so a few bad
-moments make up the mean.
+The settings were chosen on these same logs. Repeated runs gave the same numbers. With the odometry pose written in each scan
+(`--raw-odom`) mit-csail gives 72.9 cm, with CSM 193 cm. mit-killian is still short of the published result.
 
 ## What was wrong
 
@@ -53,14 +52,17 @@ moments make up the mean.
 4. **Use after free at exit** (`CARTO_SKIP_FINAL=1`, used for tuning): the grids' value tables were freed while loop-closure threads
    still read them. This was the "NaN in the probability grids" and the `non_ascending_maxima_` abort. Found with AddressSanitizer.
 
-Two faults of the input remain, both visible as impossible turns between scans:
+5. **The odometry was used unchecked.** `run_freiburg.py` now takes it from slam-dev's odometry module (`odom_tool`), which interpolates
+   the odometry messages at each scan's stamp plus the log's time offset (aces -0.09 s, fr079 and intel -0.13 s, mit-killian
+   -0.015 s) and flags what cannot be motion:
+   - **mit-csail** has no odometry messages of its own, and the pose in its scans freezes and then catches up in one step (0° for four
+     scans, then 85.5° in 0.21 s, while the scans turn by about 15° each). `carto_offline` gives Cartographer no odometry during a
+     freeze, and the whole motion over its whole time afterwards. Smaller lags (6.5°, then 28.3° for two turns of 14° and 13°) pass
+     the checks; without CSM, Cartographer follows them.
+   - **intel**'s messages come at exactly 10 Hz but are stamped in bursts, up to 2.9 s off, and the stamps step back. Sorting by stamp
+     interleaved the scans (swings of +-50°). `freiburg_reader.py` now rebuilds the clock from the message count: at most 48°/s.
 
-- **mit-csail: the odometry freezes and then catches up in one step** (0° for four scans, then 85.5° in 0.21 s, while the scans turn by
-  about 15° each). As a gyro reading that step is wrong, and fix 1 passes it on.
-- **intel: scans out of order.** The log's stamps step back 631 times; slam-dev's `freiburg_reader.py` sorts the scans by stamp and so
-  interleaves them (swings of +-50°). In file order no turn exceeds 16°. The intel numbers above are on the sorted scans.
-
-Known limit: intel without odometry (`CARTO_ODOM=0`) still aborts. The pose runs away on the log's bursts of stamps, and the map grows to
+Known limit: intel without odometry (`CARTO_ODOM=0`) still aborts. The pose ran away on the log's bursts of stamps (not tried again with the rebuilt clock), and the map grows to
 51200 x 51200 cells, which overflows `int` in Cartographer's `grid_2d.cc`. `CARTO_MIN_DT=0.05` avoids the abort, not the
 bad result.
 

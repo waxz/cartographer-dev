@@ -18,6 +18,10 @@
 //
 // CARTO_ODOM_GYRO=0: without an IMU, do not pass the odometry's turn rate on as a gyro (README.md, "What was wrong").
 //
+// CARTO_ODOM_FILE=<file>: the odometry from slam-dev's odometry module (odom_tool --out) instead of the input's: the pose
+// at each scan's stamp and the flags of the interval before it. The scans of a freeze give no odometry; the catch-up
+// after it gives the motion of the whole freeze over its whole time; a jump without a freeze gives none.
+//
 // Outputs: <out>_local.tum (local SLAM pose of every scan, from the callback), <out>_global.tum (the optimised pose of
 // every scan) and <out>_nodes.tum (the optimised nodes only, as pbstream_nodes.py).
 // Times are written at the cloud time, as before.
@@ -327,6 +331,24 @@ int main(int argc, char** argv) {
   }
   auto* tb = builder->GetTrajectoryBuilder(tid);
 
+  std::vector<uint32_t> odom_flags(d.n, 0);
+  if (const char* of = std::getenv("CARTO_ODOM_FILE")) {  // int32 n, n x (f64 t, x, y, th, C[9], u32 flags)
+    FILE* f = std::fopen(of, "rb");
+    int32_t n = 0;
+    bool ok = f && std::fread(&n, 4, 1, f) == 1 && n == d.n;
+    for (int i = 0; ok && i < n; ++i) {
+      double v[13];
+      ok = std::fread(v, 8, 13, f) == 13 && std::fread(&odom_flags[i], 4, 1, f) == 1;
+      for (int k = 0; k < 3; ++k) d.odom[3 * i + k] = v[1 + k];
+    }
+    if (f) std::fclose(f);
+    if (!ok) {
+      std::fprintf(stderr, "CARTO_ODOM_FILE: cannot read %s, or not one record per scan\n", of);
+      return 1;
+    }
+  }
+  constexpr uint32_t kFrozen = 2, kCatchup = 4;  // odom::Flag
+  int od_last = 0, n_no_odom = 0;                // the last scan whose odometry was used
   const int N = d.N;
   const int up = std::max(1, static_cast<int>(std::lround(d.dt * 100)));
   const auto t0 = std::chrono::steady_clock::now();
@@ -341,20 +363,26 @@ int main(int argc, char** argv) {
                                        Eigen::Vector3d(0, 0, d.imu[3 * i] - imu_bias)});
       }
     }
-    if (odom_gyro) {
+    const bool frozen = odom_flags[i] & kFrozen;
+    const bool jump = (odom_flags[i] & kCatchup) && !frozen && od_last == i - 1;
+    const bool odom_ok = !frozen && !jump;
+    n_no_odom += !odom_ok;
+    if (odom_gyro && odom_ok) {  // without one the extrapolator keeps the last turn rate
       // stamped as the previous scan: the collator delivers it before that scan, the extrapolator uses it after it
-      const double tp = i > 0 ? d.t[i - 1] + d.beam_time[N - 1] : ti - 1e-3, dt = ti + d.beam_time[N - 1] - tp;
-      const double dth = i > 0 ? std::remainder(d.odom[3 * i + 2] - d.odom[3 * i - 1], 2 * M_PI) : 0.0;
+      const double tp = i > 0 ? d.t[i - 1] + d.beam_time[N - 1] : ti - 1e-3;
+      const double dt = i > 0 ? ti - d.t[od_last] : 1e-3;
+      const double dth = i > 0 ? std::remainder(d.odom[3 * i + 2] - d.odom[3 * od_last + 2], 2 * M_PI) : 0.0;
       tb->AddSensorData(kImu.id, carto::sensor::ImuData{T(tp), Eigen::Vector3d(0, 0, 9.81),
                                                         Eigen::Vector3d(0, 0, dt > 0 ? dth / dt : 0.0)});
     }
-    if (use_odom) {
+    if (use_odom && odom_ok) {
       const double th = d.odom[3 * i + 2];
       tb->AddSensorData(kOdom.id, carto::sensor::OdometryData{
                                       T(ti), carto::transform::Rigid3d(
                                                  Eigen::Vector3d(d.odom[3 * i], d.odom[3 * i + 1], 0),
                                                  Eigen::Quaterniond(std::cos(th / 2), 0, 0, std::sin(th / 2)))});
     }
+    if (!frozen) od_last = i;  // after a jump: from its new pose on
     // cartographer_ros LaserScan -> point cloud: beam j at j * time_increment after the stamp;
     // the cloud is stamped at the last beam (index N-1, kept or not) and times made relative to it
     carto::sensor::TimedPointCloudData pc;
